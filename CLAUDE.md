@@ -63,7 +63,11 @@ from `/auth/login` are the only scheme — there is no raw `API_TOKEN` bearer au
 A token resolves (via `resolve_session_token`) to an *approved* `User`; pending/
 rejected/disabled accounts never resolve. Self-signup (`/auth/register`) creates
 a `pending` account that an admin must approve (`/admin/users/*`); emails in
-`ADMIN_EMAILS` are bootstrapped as approved admins. Every protected request
+`ADMIN_EMAILS` are bootstrapped as approved admins. The **main admin** is created
+from `.env` at startup (`ADMIN_EMAIL`/`ADMIN_USERNAME`/`ADMIN_PASSWORD` →
+`ensure_bootstrap_admin`, called in the `main.py` lifespan): idempotent, repairs a
+demoted/disabled account, and keeps the stored password unless
+`ADMIN_PASSWORD_RESET_ON_START=true`. Every protected request
 resolves to an `api_key_id` data scope. Shared data (catalog, imports, storage,
 libraries) is common across all identities; personal data (likes, plays,
 recommendations, playback state, playlists, sync actions) is scoped per
@@ -118,7 +122,9 @@ model/column types SQLite-compatible.
 All settings are in `app/core/config.py` (pydantic-settings, loaded from `.env`;
 see `.env.example`). Key ones: `LIDARR_*` (acquisition + webhook), `STORAGE_BACKEND`,
 `QUARANTINE_ROOT`/`LIBRARY_ROOT` (must not nest), `TORZNAB_IA_API_KEY`,
-`IA_BLACKHOLE_*`, `ADMIN_EMAILS` (bootstrap admins). In docker-compose,
+`IA_BLACKHOLE_*`, `ADMIN_EMAIL`/`ADMIN_PASSWORD` (main admin created on startup),
+`ADMIN_EMAILS` (bootstrap admins on register). Tests must not see a real `.env` —
+`tests/conftest.py` rebuilds the `settings` singleton without it. In docker-compose,
 `LIDARR_ROOT_FOLDER` must be mounted at the **same path** in the Lidarr and
 API/worker containers so webhook track-file paths resolve on both sides.
 

@@ -18,11 +18,12 @@ from app.api.routes import (
     tracks,
 )
 from app.api.schemas import HealthResponse, ReadinessResponse
+from app.auth.service import ensure_bootstrap_admin
 from app.catalog.lidarr_client import check_lidarr
 from app.core.config import settings
 from app.core.readiness import collect_readiness
 from app.core.runtime import prepare_runtime
-from app.db.session import check_database, init_db
+from app.db.session import AsyncSessionLocal, check_database, init_db
 from app.imports.queue import check_redis
 from app.workers.audio_feature_worker import run_feature_extraction_loop
 from app.workers.cache_cleanup import run_cleanup_loop
@@ -36,6 +37,12 @@ from app.workers.ia_direct_fetch_worker import run_ia_blackhole_loop
 async def lifespan(app: FastAPI):
     prepare_runtime(settings)
     await init_db()
+
+    # Glowne konto admina z .env (ADMIN_EMAIL/ADMIN_PASSWORD) — zatwierdza
+    # zgloszenia rejestracji, wiec musi istniec zanim ktokolwiek sie zarejestruje.
+    async with AsyncSessionLocal() as session:
+        await ensure_bootstrap_admin(session, cfg=settings)
+        await session.commit()
 
     # Cache TTL cleanup jako background asyncio task
     cleanup_task = asyncio.create_task(run_cleanup_loop())

@@ -146,6 +146,21 @@ class Settings(BaseSettings):
     # on register so the first admin can get in and approve everyone else.
     registration_enabled: bool = True
     admin_emails: str = ""  # comma-separated emails auto-approved as admins on register
+    # ── Main admin bootstrap (the account that approves signup requests) ──────
+    # Setting admin_email + admin_password in .env makes the backend create that
+    # approved admin account itself on startup, so a fresh deployment has someone
+    # who can approve the pending signups without registering first. The email is
+    # implicitly part of `admin_emails` too. Leave admin_password empty to skip
+    # the bootstrap entirely.
+    admin_email: str = ""
+    admin_username: str = "admin"
+    admin_password: str = ""
+    # Existing accounts keep their password across restarts (a password changed
+    # via /auth/change-password is not clobbered by a stale .env). Flip this to
+    # true for one boot to force the admin password back to `admin_password` —
+    # the recovery path when the main admin is locked out. All of that account's
+    # sessions are revoked when the password is reset this way.
+    admin_password_reset_on_start: bool = False
     auth_session_ttl_days: int = 90
     password_min_length: int = 8
     auth_login_rate_limit: int = 10  # failed attempts per identifier within the window

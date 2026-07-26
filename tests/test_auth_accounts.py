@@ -20,6 +20,10 @@ from app.db.models import Base
 def _cfg(**overrides) -> Settings:
     base = dict(
         admin_emails="",
+        admin_email="",
+        admin_username="admin",
+        admin_password="",
+        admin_password_reset_on_start=False,
         registration_enabled=True,
         password_min_length=8,
         auth_session_ttl_days=90,
@@ -228,3 +232,87 @@ async def test_list_users_status_filter(session):
     approved = await auth.list_users(session, status=auth.STATUS_APPROVED)
     assert [u.username for u in pending] == ["alice"]
     assert [u.username for u in approved] == ["admin"]
+
+
+# ── main admin bootstrap from .env ────────────────────────────────────────────
+
+
+def _admin_cfg(**overrides) -> Settings:
+    base = dict(admin_email="boss@b.com", admin_username="boss", admin_password="supersecret")
+    base.update(overrides)
+    return _cfg(**base)
+
+
+async def test_bootstrap_admin_creates_approved_admin(session):
+    admin = await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    assert admin is not None
+    assert admin.is_admin and admin.status == auth.STATUS_APPROVED
+    assert admin.approved_at is not None
+    assert admin.api_key_id.startswith("user_")
+
+    # Can log in straight away, by email or by username.
+    assert (await auth.authenticate(session, identifier="boss@b.com", password="supersecret")).id == admin.id
+    assert (await auth.authenticate(session, identifier="BOSS", password="supersecret")).id == admin.id
+
+
+async def test_bootstrap_admin_is_idempotent(session):
+    first = await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    second = await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    assert first is not None and second is not None and first.id == second.id
+    assert len(await auth.list_users(session)) == 1
+
+
+async def test_bootstrap_admin_skipped_without_password(session):
+    assert await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg(admin_password="")) is None
+    assert await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg(admin_email="")) is None
+    # Misconfiguration is skipped, not raised, so the app still boots.
+    assert await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg(admin_email="not-an-email")) is None
+    assert await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg(admin_password="short")) is None
+    assert await auth.list_users(session) == []
+
+
+async def test_bootstrap_admin_keeps_changed_password_by_default(session):
+    admin = await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    await auth.change_password(
+        session, admin, current_password="supersecret", new_password="brandnewpass", cfg=_cfg()
+    )
+    await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    assert (await auth.authenticate(session, identifier="boss", password="brandnewpass")).id == admin.id
+
+
+async def test_bootstrap_admin_reset_flag_restores_env_password(session):
+    admin = await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    token, _ = await auth.create_session(session, admin)
+    await auth.change_password(
+        session, admin, current_password="supersecret", new_password="brandnewpass", cfg=_cfg()
+    )
+
+    await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg(admin_password_reset_on_start=True))
+    assert (await auth.authenticate(session, identifier="boss", password="supersecret")).id == admin.id
+    # A forced reset logs the old sessions out.
+    assert await auth.resolve_session_token(session, token) is None
+
+
+async def test_bootstrap_admin_repairs_demoted_account(session):
+    admin = await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    admin.is_admin = False
+    admin.status = auth.STATUS_DISABLED
+    await session.flush()
+
+    repaired = await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg())
+    assert repaired is not None and repaired.is_admin and repaired.status == auth.STATUS_APPROVED
+
+
+async def test_bootstrap_admin_skips_taken_username(session):
+    await auth.register_user(
+        session, email="a@b.com", username="boss", password="supersecret", cfg=_cfg()
+    )
+    assert await auth.ensure_bootstrap_admin(session, cfg=_admin_cfg()) is None
+    assert len(await auth.list_users(session)) == 1
+
+
+async def test_admin_email_is_in_the_register_allowlist(session):
+    user = await auth.register_user(
+        session, email="BOSS@b.com", username="boss", password="supersecret", cfg=_admin_cfg()
+    )
+    assert user.is_admin and user.status == auth.STATUS_APPROVED

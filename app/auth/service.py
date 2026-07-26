@@ -10,13 +10,15 @@ Security model (hardened so approval cannot be bypassed):
     session for a non-``approved`` user — ``register`` never returns a token and
     ``login``/``resolve_session_token`` refuse anything that isn't ``approved``.
   * ``is_admin`` is never settable from a request body; it is only granted by the
-    ``ADMIN_EMAILS`` bootstrap allowlist or by an existing admin.
+    ``ADMIN_EMAILS`` / ``ADMIN_EMAIL`` bootstrap allowlist, by the startup
+    bootstrap (``ensure_bootstrap_admin``), or by an existing admin.
   * Session tokens are 256-bit random and stored only as SHA-256 hashes. They are
     the only credential the API accepts; there is no raw API-token scheme.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -38,6 +40,8 @@ VALID_STATUSES = frozenset({STATUS_PENDING, STATUS_APPROVED, STATUS_REJECTED, ST
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
+
+logger = logging.getLogger(__name__)
 
 
 class AuthError(Exception):
@@ -81,7 +85,12 @@ def _new_api_key_id() -> str:
 
 
 def admin_email_set(cfg: Settings) -> set[str]:
-    return {normalize_email(entry) for entry in cfg.admin_emails.split(",") if entry.strip()}
+    """Emails bootstrapped as approved admins on register: the ``ADMIN_EMAILS``
+    list plus the main ``ADMIN_EMAIL`` account."""
+    emails = {normalize_email(entry) for entry in cfg.admin_emails.split(",") if entry.strip()}
+    if cfg.admin_email.strip():
+        emails.add(normalize_email(cfg.admin_email))
+    return emails
 
 
 def _validate_new_credentials(*, email: str, username: str, password: str, cfg: Settings) -> None:
@@ -162,6 +171,92 @@ async def register_user(
     )
     session.add(user)
     await session.flush()
+    return user
+
+
+# ── main admin bootstrap (from .env) ─────────────────────────────────────────
+
+
+async def ensure_bootstrap_admin(session: AsyncSession, *, cfg: Settings = settings) -> User | None:
+    """Create (or repair) the main admin account from ``ADMIN_EMAIL`` /
+    ``ADMIN_PASSWORD``, so a fresh deployment has someone who can approve the
+    pending signup requests without registering through the app first.
+
+    Called on startup. Idempotent:
+      * missing account → created approved + admin with the ``.env`` password;
+      * existing account → forced back to ``approved`` + ``is_admin`` (the main
+        admin can never be locked out by a status change), but the stored
+        password is kept, so a password changed via ``/auth/change-password``
+        survives restarts. Set ``ADMIN_PASSWORD_RESET_ON_START=true`` to force
+        the ``.env`` password back on (this revokes the account's sessions).
+
+    Misconfiguration is logged and skipped rather than raised — a typo in the
+    admin email must not take the whole backend down.
+    """
+    email = normalize_email(cfg.admin_email)
+    password = cfg.admin_password
+    if not email or not password:
+        return None
+
+    if not _EMAIL_RE.match(email):
+        logger.warning("ADMIN_EMAIL (%r) nie jest poprawnym adresem — pomijam bootstrap admina.", cfg.admin_email)
+        return None
+    if len(password) < cfg.password_min_length:
+        logger.warning(
+            "ADMIN_PASSWORD jest krotsze niz %d znakow — pomijam bootstrap admina.",
+            cfg.password_min_length,
+        )
+        return None
+
+    user = await session.scalar(select(User).where(User.email_normalized == email))
+    if user is None:
+        username = normalize_username(cfg.admin_username or email.split("@")[0])
+        if not _USERNAME_RE.match(username):
+            logger.warning(
+                "ADMIN_USERNAME (%r) jest niepoprawny — pomijam bootstrap admina.",
+                cfg.admin_username,
+            )
+            return None
+        clash = await session.scalar(select(User).where(User.username_normalized == username))
+        if clash is not None:
+            logger.warning(
+                "Nazwa uzytkownika %r jest juz zajeta przez inne konto — ustaw ADMIN_USERNAME "
+                "na wolna nazwe, bootstrap admina pominiety.",
+                username,
+            )
+            return None
+        user = User(
+            email=cfg.admin_email.strip(),
+            email_normalized=email,
+            username=cfg.admin_username.strip() or email.split("@")[0],
+            username_normalized=username,
+            password_hash=hash_password(password),
+            api_key_id=_new_api_key_id(),
+            status=STATUS_APPROVED,
+            is_admin=True,
+            approved_at=utcnow(),
+        )
+        session.add(user)
+        await session.flush()
+        logger.info("Utworzono glowne konto admina z .env: %s", email)
+        return user
+
+    changed = False
+    if not user.is_admin:
+        user.is_admin = True
+        changed = True
+    if user.status != STATUS_APPROVED:
+        user.status = STATUS_APPROVED
+        user.approved_at = user.approved_at or utcnow()
+        changed = True
+    if cfg.admin_password_reset_on_start and not verify_password(password, user.password_hash):
+        user.password_hash = hash_password(password)
+        await revoke_all_sessions(session, user.id)
+        changed = True
+        logger.info("Zresetowano haslo glownego admina do wartosci z .env: %s", email)
+    if changed:
+        user.updated_at = utcnow()
+        await session.flush()
     return user
 
 

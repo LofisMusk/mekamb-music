@@ -11,8 +11,11 @@ stream everything from this backend.
 ## Local Setup
 
 1. Copy `.env.example` to `.env`.
-2. Set `ADMIN_EMAILS` to the email(s) that should be bootstrapped as admins on
-   first registration (comma-separated) — that first admin approves everyone else.
+2. Set `ADMIN_EMAIL` + `ADMIN_PASSWORD` (and optionally `ADMIN_USERNAME`, default
+   `admin`) to the credentials of the main admin — the account that approves
+   everyone else's signup requests. The backend creates that account, already
+   approved, on startup; log in with it right away. `ADMIN_EMAILS` stays available
+   for extra emails that should become admins when they register themselves.
 3. Start the stack:
 
 ```bash
@@ -28,9 +31,19 @@ Email/username + password with session tokens is the **only** authentication
 scheme — there is no raw API-token bearer auth. Register via `POST /auth/register`
 (new accounts are `pending` and cannot log in until an admin approves them), then
 `POST /auth/login` with either the email or username to receive a session token
-sent as `Authorization: Bearer <token>` on every request. Emails in `ADMIN_EMAILS`
-are bootstrapped as approved admins so the first admin can get in; admins
+sent as `Authorization: Bearer <token>` on every request. Admins
 approve/reject/disable accounts under `/admin/users`.
+
+The **main admin** comes from `.env`: with `ADMIN_EMAIL` + `ADMIN_PASSWORD` set,
+the backend creates that account as an approved admin on every startup (idempotent),
+so a fresh deployment always has someone who can approve the pending signups
+without registering first. If that account is later disabled or demoted, the next
+restart repairs it. Its password is *not* overwritten on restart — a password
+changed via `/auth/change-password` sticks — unless you set
+`ADMIN_PASSWORD_RESET_ON_START=true` for one boot to recover from a lock-out
+(which also revokes that account's sessions). Emails in `ADMIN_EMAILS` are a
+separate, weaker mechanism: they are bootstrapped as approved admins only when
+they register themselves.
 
 Each app launches into an onboarding + login screen: enter the backend URL, then
 log in or sign up. A pending signup shows an "awaiting admin approval" message and
